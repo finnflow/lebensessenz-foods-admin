@@ -68,6 +68,20 @@
   .msel-clear{background:none;border:0;color:var(--muted);font-size:12.5px;cursor:pointer}
   .btn{padding:9px 13px;border:1px solid var(--line);border-radius:10px;background:#fff;font-weight:600}
   .btn.primary{background:var(--accent);color:#fff;border-color:var(--accent)}
+  .urteil{border:2px solid var(--accent);border-radius:12px;padding:12px 14px;margin-bottom:20px;font-size:13px}
+  .urteil .ut-kopf{font-weight:700;margin-bottom:4px}
+  .urteil .ut-hint{color:var(--muted);font-size:12px;margin-bottom:8px}
+  .urteil .ut-knoepfe{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+  .urteil .btn.ut-sel-gut{background:#e6f4ea;border-color:#3c9a5f}
+  .urteil .btn.ut-sel-zur{background:#fdecea;border-color:#c0504d}
+  .urteil textarea{width:100%;min-height:54px}
+  .urteil .ut-stand{font-size:12px;color:var(--muted);margin-top:6px}
+  .urteil .ut-stand a{cursor:pointer;text-decoration:underline}
+  .ub{display:inline-block;font-size:11px;font-weight:700;border-radius:8px;padding:1px 7px;margin-left:6px}
+  .ub.gut{background:#e6f4ea;color:#2e7d4a} .ub.zur{background:#fdecea;color:#a33b37}
+  .urteilbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0 10px;font-size:13px}
+  .urteilbar[hidden]{display:none}
+  .urteilbar textarea{width:100%;min-height:120px;font-size:12px}
   .btn.ghost{background:transparent}
   .btn.danger{background:var(--rot);color:#fff;border-color:var(--rot)}
   .btn.danger:hover{background:#b8402f}
@@ -305,6 +319,7 @@
     </div>
   </div>
   <div class="count" id="count"></div>
+  <div class="urteilbar" id="urteilbar" hidden></div>
 
   <div class="bulkbar" id="bulkbar">
     <span id="bulkCount"></span>
@@ -753,6 +768,76 @@ const GO_PAKET = {}; Object.entries(FLIESSBAND_GO).forEach(([p,e])=>(e.ids||[]).
     const o=document.createElement("option"); o.value="go:"+p; o.textContent=`${e.titel||p} – bereit für dein Go`; sel.appendChild(o);
   });
 })();
+// ── Ricardas Entscheidung je Eintrag in den Durchsicht-Listen (Ricarda 03.12.2026) ──
+// „Ist gut“ oder „nochmal in die Bearbeitung“ — gespeichert nur in diesem Browser (die Oberfläche darf seit 0013 nicht in
+// die Datenbank schreiben). Über „Für den Korrektur-Chat kopieren“ gibt Ricarda die Liste an den Korrektur-Chat; der setzt den
+// Haken über das Freigabe-Register (mit Notiz) bzw. gibt die Zurück-Fälle an Costa/Sarah.
+const URTEIL_KEY = "le_urteile_v1";
+let URTEILE = (()=>{ try { return JSON.parse(localStorage.getItem(URTEIL_KEY) || "{}") || {}; } catch(e) { return {}; } })();
+function urteileSpeichern(){ try { localStorage.setItem(URTEIL_KEY, JSON.stringify(URTEILE)); } catch(e) {} }
+function inDurchsichtListe(f){ return !!(f && f.id && (GO_PAKET[f.id] || Object.prototype.hasOwnProperty.call(PRUEFUNG_OFFEN, f.id))); }
+function listeName(f){ return GO_PAKET[f.id] ? `Paket ${GO_PAKET[f.id]}` : "Prüfung offen"; }
+function urteilSetzen(f, u, grund){
+  if(u) URTEILE[f.id] = {u, grund: grund || "", name: f.name, liste: listeName(f), am: new Date().toISOString().slice(0,10)};
+  else delete URTEILE[f.id];
+  urteileSpeichern();
+}
+function urteilBadge(f){
+  const x = URTEILE[f.id]; if(!x || f.reviewed_by_ricarda) return "";
+  return x.u === "gut" ? '<span class="ub gut">✓ gut</span>' : '<span class="ub zur">↩ zurück</span>';
+}
+function urteilBox(f){
+  const x = URTEILE[f.id] || {};
+  const stand = x.u ? `Deine Entscheidung vom ${esc(x.am)}: <b>${x.u==="gut"?"✓ ist gut":"↩ nochmal in die Bearbeitung"}</b> · <a data-ut-weg>zurücknehmen</a>` : "Noch nicht entschieden.";
+  return `<div class="urteil" id="urteilBox"><div class="ut-kopf">Deine Entscheidung · ${esc(listeName(f))}</div>
+    <div class="ut-hint">Costa und Sarah sind hier durch. Ist der Eintrag gut, setzt der Korrektur-Chat den Haken (mit Notiz im Freigabe-Register). Muss er nochmal in die Bearbeitung, schreib kurz dazu, was nicht passt.</div>
+    <div class="ut-knoepfe"><button type="button" class="btn ${x.u==="gut"?"ut-sel-gut":""}" data-ut="gut">✓ Ist gut – Haken</button>
+      <button type="button" class="btn ${x.u==="zurueck"?"ut-sel-zur":""}" data-ut="zurueck">↩ Nochmal in die Bearbeitung</button></div>
+    <textarea id="ut_grund" placeholder="Was soll geändert werden? (bei „Nochmal in die Bearbeitung“)">${esc(x.grund||"")}</textarea>
+    <div class="ut-stand">${stand}</div></div>`;
+}
+function urteilBinden(f){
+  const box = document.getElementById("urteilBox"); if(!box) return;
+  box.querySelectorAll("[data-ut]").forEach(b => b.onclick = () => {
+    const grund = (document.getElementById("ut_grund")||{}).value || "";
+    if(b.dataset.ut === "zurueck" && !grund.trim()){ alert("Bitte kurz dazuschreiben, was geändert werden soll."); return; }
+    urteilSetzen(f, b.dataset.ut, grund); box.outerHTML = urteilBox(f); urteilBinden(f); render();
+  });
+  const weg = box.querySelector("[data-ut-weg]"); if(weg) weg.onclick = () => { urteilSetzen(f, null); box.outerHTML = urteilBox(f); urteilBinden(f); render(); };
+}
+function urteilText(){
+  const heute = new Date().toLocaleDateString("de-DE");
+  const e = Object.entries(URTEILE).map(([id,x]) => ({id, ...x})).filter(x => !(FOODS.find(f=>f.id===x.id)||{}).reviewed_by_ricarda);
+  const gut = e.filter(x=>x.u==="gut"), zur = e.filter(x=>x.u==="zurueck");
+  const z = x => `- ${x.name} \`${x.id.slice(0,8)}\` (${x.liste})`;
+  return [`Entscheidungen aus der Pflegeoberfläche (${heute}) — bitte umsetzen:`, "",
+    `✓ Ist gut – Haken setzen (${gut.length}):`, ...gut.map(z), "",
+    `↩ Nochmal in die Bearbeitung (${zur.length}):`, ...zur.map(x => z(x) + ": " + x.grund)].join("\n");
+}
+function urteilbarRender(durchsicht){
+  const bar = document.getElementById("urteilbar"); if(!bar) return;
+  // Erledigte (Haken inzwischen gesetzt) fallen von selbst heraus.
+  let geaendert = false;
+  Object.keys(URTEILE).forEach(id => { const f = FOODS.find(x=>x.id===id); if(f && f.reviewed_by_ricarda && URTEILE[id].u==="gut"){ delete URTEILE[id]; geaendert = true; } });
+  if(geaendert) urteileSpeichern();
+  const e = Object.values(URTEILE), gut = e.filter(x=>x.u==="gut").length, zur = e.length - gut;
+  const zeigen = durchsicht === "pruefung" || durchsicht.startsWith("go:") || e.length > 0;
+  bar.hidden = !zeigen; if(!zeigen) return;
+  bar.innerHTML = `<b>Deine Entscheidungen:</b> ${gut} ✓ gut · ${zur} ↩ zurück
+    <button type="button" class="btn" id="utKopieren" ${e.length?"":"disabled"}>📋 Für den Korrektur-Chat kopieren</button>
+    <button type="button" class="btn ghost" id="utLeeren" ${e.length?"":"disabled"}>Liste leeren</button>
+    <span class="muted" id="utMsg" style="font-size:12px"></span><textarea id="utText" hidden readonly></textarea>`;
+  const ta = document.getElementById("utText");
+  document.getElementById("utKopieren").onclick = async () => {
+    ta.value = urteilText(); ta.hidden = false;
+    try { await navigator.clipboard.writeText(ta.value); document.getElementById("utMsg").textContent = "Kopiert — jetzt im Korrektur-Chat einfügen."; }
+    catch(err) { ta.select(); document.getElementById("utMsg").textContent = "Bitte den Text unten markieren und kopieren."; }
+  };
+  document.getElementById("utLeeren").onclick = () => {
+    if(!confirm("Alle gespeicherten Entscheidungen in diesem Browser löschen? (Erst, wenn du sie an den Korrektur-Chat gegeben hast.)")) return;
+    URTEILE = {}; urteileSpeichern(); render();
+  };
+}
 function pruefungBereit(f){
   return Object.prototype.hasOwnProperty.call(PRUEFUNG_OFFEN, f.id) && f.status==="draft" && !f.reviewed_by_ricarda
     && (f.hay_groups||[]).some(g => g && g!=="unklar");
@@ -838,6 +923,7 @@ function render(){
   } else {
     $("#count").textContent = `${list.length} von ${_basis} Lebensmitteln`;
   }
+  urteilbarRender(durchsicht);
   renderViewSwitch();
   const tb=$("#rows"); tb.innerHTML="";
   list.forEach((f,idx)=>{
@@ -847,7 +933,7 @@ function render(){
     tr.innerHTML = `
       <td class="cbcol"><input type="checkbox" class="rowcb" ${selected.has(f.id)?"checked":""}></td>
       <td class="editable" data-field="ampel">${(f.varianten||[]).length ? oberbegriffPunkte(f) : f.ampel?`<span class="dot ${f.ampel}"></span>`:'<span class="dot none" title="keine Ampel"></span>'}${(f.stern||(f.ampel_reason&&f.ampel_reason.includes('⭐')))?'<span class="star" title="Rohkost/kaltgepresst — besonders schonend verarbeitet">⭐</span>':''}${hatBlitz(f)?`<span class="star" title="${BLITZ_TITEL}">⚡</span>`:''}${((f.nachhaltigkeit)||[]).includes('bio')?BIO_SIEGEL:''}</td>
-      <td class="namecell">${nameHtml(f)}${auchBekanntAls(f)}${(window.LE_ZUBEREITUNG||{})[f.id]?`<div class="muted" style="font-size:12px">Zubereitung: ${esc(window.LE_ZUBEREITUNG[f.id])}</div>`:''}${VIEW==="werkbank"&&WERKBANK[f.id]?`<div class="muted" style="font-size:12px">fehlt: ${esc(WERKBANK[f.id])}</div>`:''}${durchsicht==="pruefung"&&PRUEFUNG_OFFEN[f.id]?`<div class="muted" style="font-size:12px">geprüft: ${esc(PRUEFUNG_OFFEN[f.id])}</div>`:''}${durchsicht.startsWith("go:")&&GO_PAKET[f.id]?`<div class="muted" style="font-size:12px">${esc((FLIESSBAND_GO[GO_PAKET[f.id]]||{}).stand||'')}</div>`:''}${f.image_url?`<img class="rowthumb" src="${esc(f.image_url)}" alt="" loading="lazy" onerror="this.style.display='none'">`:''}</td>
+      <td class="namecell">${nameHtml(f)}${auchBekanntAls(f)}${(window.LE_ZUBEREITUNG||{})[f.id]?`<div class="muted" style="font-size:12px">Zubereitung: ${esc(window.LE_ZUBEREITUNG[f.id])}</div>`:''}${VIEW==="werkbank"&&WERKBANK[f.id]?`<div class="muted" style="font-size:12px">fehlt: ${esc(WERKBANK[f.id])}</div>`:''}${durchsicht==="pruefung"&&PRUEFUNG_OFFEN[f.id]?`<div class="muted" style="font-size:12px">geprüft: ${esc(PRUEFUNG_OFFEN[f.id])}</div>`:''}${durchsicht.startsWith("go:")&&GO_PAKET[f.id]?`<div class="muted" style="font-size:12px">${esc((FLIESSBAND_GO[GO_PAKET[f.id]]||{}).stand||'')}</div>`:''}${urteilBadge(f)}${f.image_url?`<img class="rowthumb" src="${esc(f.image_url)}" alt="" loading="lazy" onerror="this.style.display='none'">`:''}</td>
       <td>${f.brand?esc(f.brand):'<span class="muted">—</span>'}</td>
       <td>${priceCell(f)}</td>
       <td class="editable" data-field="category">${f.category?esc(f.category):'<span class="muted">—</span>'}</td>
@@ -1671,6 +1757,7 @@ function drawerZeigen(food){
   $("#drawerTitle").textContent = food ? food.name : "Neues Lebensmittel";
   $("#saveMsg").textContent=""; const f=current; drawerImageUrl = f.image_url || null;
   $("#drawerBody").innerHTML=`
+    ${food&&inDurchsichtListe(f)&&!f.reviewed_by_ricarda?urteilBox(f):""}
     ${food?variantenBox(f):""}
     ${food?auchBekanntAls(f):""}
     ${food?profileCard(f):""}
@@ -1742,6 +1829,7 @@ function drawerZeigen(food){
   refreshPrev();
   setupPhoto();
   $("#drawerBody").querySelectorAll("[data-open]").forEach(a=>a.onclick=()=>{const x=FOODS.find(y=>y.id===a.dataset.open); if(x) openDrawer(x);});
+  if(food) urteilBinden(f);
   $("#scrim").classList.add("show"); $("#drawer").classList.add("show");
 }
 const dval=id=>{const e=$("#"+id);return e&&e.value.trim()?e.value.trim():null;};
