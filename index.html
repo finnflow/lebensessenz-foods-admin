@@ -781,7 +781,11 @@ const URTEIL_KEY = "le_urteile_v1";
 let URTEILE = (()=>{ try { return JSON.parse(localStorage.getItem(URTEIL_KEY) || "{}") || {}; } catch(e) { return {}; } })();
 function urteileSpeichern(){ try { localStorage.setItem(URTEIL_KEY, JSON.stringify(URTEILE)); } catch(e) {} }
 function inDurchsichtListe(f){ return !!(f && f.id && (GO_PAKET[f.id] || Object.prototype.hasOwnProperty.call(PRUEFUNG_OFFEN, f.id))); }
-function listeName(f){ return GO_PAKET[f.id] ? `Paket ${GO_PAKET[f.id]}` : "Prüfung offen"; }
+function listeName(f){
+  if(GO_PAKET[f.id]) return `Paket ${GO_PAKET[f.id]}`;
+  if(Object.prototype.hasOwnProperty.call(PRUEFUNG_OFFEN, f.id)) return "Prüfung offen";
+  return (f.brand||"").trim() ? "Markenprodukt" : "Änderungswunsch";
+}
 function urteilSetzen(f, u, grund){
   const alt = URTEILE[f.id] || {};
   if(u) URTEILE[f.id] = {...alt, u, grund: grund || "", name: f.name, liste: listeName(f), am: new Date().toISOString().slice(0,10)};
@@ -816,7 +820,17 @@ function urteilBadge(f){
 }
 function urteilBox(f){
   const x = URTEILE[f.id] || {};
+  // Außerhalb der Durchsicht-Listen (oder mit Haken): nur Änderungswunsch, kein Haken-Knopf (Ricarda 04.12.).
+  const nurWunsch = !inDurchsichtListe(f) || f.reviewed_by_ricarda;
   const stand = x.u ? `✓ Gespeichert (in diesem Browser) — Deine Entscheidung vom ${esc(x.am)}: <b>${x.u==="gut"?"✓ ist gut":"↩ nochmal in die Bearbeitung"}</b> · <a data-ut-weg>zurücknehmen</a><br>Den Knopf „Speichern“ unten brauchst du dafür nicht.` : "Noch nicht entschieden.";
+  if(nurWunsch) return `<details class="urteil" id="urteilBox" ${x.u?"open":""}><summary class="ut-kopf" style="cursor:pointer">✎ Änderungswunsch${x.u?" — notiert":""}</summary>
+    <div class="ut-hint">Was soll an diesem Eintrag anders werden? Schreib es kurz auf und häng bei Bedarf Screenshots an. Es kommt mit „Für den Korrektur-Chat kopieren“ zu Costa und Sarah.</div>
+    <textarea id="ut_grund" placeholder="Was soll geändert werden? — Screenshots kannst du hier mit Strg/⌘+V einfügen">${esc(x.grund||"")}</textarea>
+    <div class="ut-knoepfe" style="margin-top:8px"><button type="button" class="btn ${x.u==="zurueck"?"ut-sel-zur":""}" data-ut="zurueck">✎ Änderungswunsch notieren</button></div>
+    <div class="ut-bilder">${(x.bilder||[]).map((b,i)=>`<div class="ut-bild"><a href="${esc(b)}" target="_blank" rel="noopener"><img src="${esc(b)}" alt="Screenshot ${i+1}"></a><button type="button" data-ut-bild-weg="${i}" title="Entfernen">✕</button></div>`).join("")}</div>
+    <div class="ut-anhang"><label class="btn" style="cursor:pointer;margin:0">📎 Screenshot anhängen<input type="file" id="utBildDatei" accept="image/*" multiple style="display:none"></label>
+      <span>oder mit Strg/⌘+V einfügen</span><span id="utBildMsg"></span></div>
+    <div class="ut-stand">${x.u ? `✓ Notiert (in diesem Browser) am ${esc(x.am)} · <a data-ut-weg>löschen</a><br>Den Knopf „Speichern“ unten brauchst du dafür nicht.` : "Noch nichts notiert."}</div></details>`;
   return `<div class="urteil" id="urteilBox"><div class="ut-kopf">Deine Entscheidung · ${esc(listeName(f))}</div>
     <div class="ut-hint">Costa und Sarah sind hier durch. Ist der Eintrag gut, setzt der Korrektur-Chat den Haken (mit Notiz im Freigabe-Register). Muss er nochmal in die Bearbeitung, schreib kurz dazu, was nicht passt.</div>
     <div class="ut-knoepfe"><button type="button" class="btn ${x.u==="gut"?"ut-sel-gut":""}" data-ut="gut">✓ Ist gut – Haken</button>
@@ -832,7 +846,9 @@ function urteilBinden(f){
   box.querySelectorAll("[data-ut]").forEach(b => b.onclick = () => {
     const grund = (document.getElementById("ut_grund")||{}).value || "";
     if(b.dataset.ut === "zurueck" && !grund.trim()){ alert("Bitte kurz dazuschreiben, was geändert werden soll."); return; }
+    const offen = box.tagName === "DETAILS";
     urteilSetzen(f, b.dataset.ut, grund); box.outerHTML = urteilBox(f); urteilBinden(f); render();
+    if(offen){ const nb = document.getElementById("urteilBox"); if(nb) nb.open = true; }
   });
   const weg = box.querySelector("[data-ut-weg]"); if(weg) weg.onclick = () => { urteilSetzen(f, null); box.outerHTML = urteilBox(f); urteilBinden(f); render(); };
   const datei = document.getElementById("utBildDatei");
@@ -858,7 +874,7 @@ function urteilText(){
   const b = x => (x.bilder||[]).length ? "\n  Screenshots: " + x.bilder.join(" ") : "";
   return [`Entscheidungen aus der Pflegeoberfläche (${heute}) — bitte umsetzen:`, "",
     `✓ Ist gut – Haken setzen (${gut.length}):`, ...gut.map(x => z(x) + b(x)), "",
-    `↩ Nochmal in die Bearbeitung (${zur.length}):`, ...zur.map(x => z(x) + ": " + x.grund + b(x))].join("\n");
+    `↩ Nochmal in die Bearbeitung / Änderungswünsche (${zur.length}):`, ...zur.map(x => z(x) + ": " + x.grund + b(x))].join("\n");
 }
 function urteilbarRender(durchsicht){
   const bar = document.getElementById("urteilbar"); if(!bar) return;
@@ -869,7 +885,7 @@ function urteilbarRender(durchsicht){
   const e = Object.values(URTEILE).filter(x=>x.u), gut = e.filter(x=>x.u==="gut").length, zur = e.length - gut;
   const zeigen = durchsicht === "pruefung" || durchsicht.startsWith("go:") || e.length > 0;
   bar.hidden = !zeigen; if(!zeigen) return;
-  bar.innerHTML = `<b>Deine Entscheidungen:</b> ${gut} ✓ gut · ${zur} ↩ zurück
+  bar.innerHTML = `<b>Deine Entscheidungen:</b> ${gut} ✓ gut · ${zur} ↩ zurück / Änderungswünsche
     <button type="button" class="btn" id="utKopieren" ${e.length?"":"disabled"}>📋 Für den Korrektur-Chat kopieren</button>
     <button type="button" class="btn ghost" id="utLeeren" ${e.length?"":"disabled"}>Liste leeren</button>
     <span class="muted" id="utMsg" style="font-size:12px"></span><textarea id="utText" hidden readonly></textarea>`;
@@ -1805,7 +1821,7 @@ function drawerZeigen(food){
   $("#drawerTitle").textContent = food ? food.name : "Neues Lebensmittel";
   $("#saveMsg").textContent=""; const f=current; drawerImageUrl = f.image_url || null;
   $("#drawerBody").innerHTML=`
-    ${food&&inDurchsichtListe(f)&&!f.reviewed_by_ricarda?urteilBox(f):""}
+    ${food?urteilBox(f):""}
     ${food?variantenBox(f):""}
     ${food?auchBekanntAls(f):""}
     ${food?profileCard(f):""}
