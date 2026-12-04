@@ -77,6 +77,11 @@
   .urteil textarea{width:100%;min-height:54px}
   .urteil .ut-stand{font-size:12px;color:var(--muted);margin-top:6px}
   .urteil .ut-stand a{cursor:pointer;text-decoration:underline}
+  .urteil .ut-bilder{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0 4px}
+  .urteil .ut-bild{position:relative;width:96px;height:72px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}
+  .urteil .ut-bild img{width:100%;height:100%;object-fit:cover;cursor:zoom-in}
+  .urteil .ut-bild button{position:absolute;top:2px;right:2px;border:0;border-radius:6px;background:rgba(0,0,0,.55);color:#fff;font-size:11px;padding:0 5px;cursor:pointer}
+  .urteil .ut-anhang{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--muted)}
   .ub{display:inline-block;font-size:11px;font-weight:700;border-radius:8px;padding:1px 7px;margin-left:6px}
   .ub.gut{background:#e6f4ea;color:#2e7d4a} .ub.zur{background:#fdecea;color:#a33b37}
   .urteilbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:6px 0 10px;font-size:13px}
@@ -778,12 +783,35 @@ function urteileSpeichern(){ try { localStorage.setItem(URTEIL_KEY, JSON.stringi
 function inDurchsichtListe(f){ return !!(f && f.id && (GO_PAKET[f.id] || Object.prototype.hasOwnProperty.call(PRUEFUNG_OFFEN, f.id))); }
 function listeName(f){ return GO_PAKET[f.id] ? `Paket ${GO_PAKET[f.id]}` : "Prüfung offen"; }
 function urteilSetzen(f, u, grund){
-  if(u) URTEILE[f.id] = {u, grund: grund || "", name: f.name, liste: listeName(f), am: new Date().toISOString().slice(0,10)};
+  const alt = URTEILE[f.id] || {};
+  if(u) URTEILE[f.id] = {...alt, u, grund: grund || "", name: f.name, liste: listeName(f), am: new Date().toISOString().slice(0,10)};
   else delete URTEILE[f.id];
   urteileSpeichern();
 }
+// Screenshots zum Verbesserungsvorschlag (Ricarda 04.12.2026): in den Bild-Speicher (Bucket food-photos, Ordner
+// ricarda_hinweise/) wie die Fotos; im Text für den Korrektur-Chat stehen die Links, damit er die Bilder ansehen kann.
+async function bildVerkleinern(file){
+  try{
+    const bmp = await createImageBitmap(file), max = 1800, k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement("canvas"); c.width = Math.round(bmp.width*k); c.height = Math.round(bmp.height*k);
+    c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise(r => c.toBlob(r, "image/jpeg", 0.88));
+  }catch(e){ return file; }
+}
+async function bildAnhaengen(f, file){
+  const msg = document.getElementById("utBildMsg"); if(msg) msg.textContent = "Lade hoch …";
+  const blob = await bildVerkleinern(file);
+  const pfad = `ricarda_hinweise/${f.id.slice(0,8)}_${Date.now()}.jpg`;
+  const up = await sb.storage.from("food-photos").upload(pfad, blob, {contentType: "image/jpeg", upsert: false});
+  if(up.error){ if(msg) msg.textContent = "Hochladen ging nicht (" + up.error.message + ") — bitte den Screenshot direkt im Korrektur-Chat einfügen."; return; }
+  const url = sb.storage.from("food-photos").getPublicUrl(pfad).data.publicUrl;
+  const x = URTEILE[f.id] || {name: f.name, liste: listeName(f), am: new Date().toISOString().slice(0,10)};
+  x.bilder = [...(x.bilder||[]), url]; URTEILE[f.id] = x; urteileSpeichern();
+  const box = document.getElementById("urteilBox"); if(box){ box.outerHTML = urteilBox(f); urteilBinden(f); }
+  const m2 = document.getElementById("utBildMsg"); if(m2) m2.textContent = "Screenshot angehängt.";
+}
 function urteilBadge(f){
-  const x = URTEILE[f.id]; if(!x || f.reviewed_by_ricarda) return "";
+  const x = URTEILE[f.id]; if(!x || !x.u || f.reviewed_by_ricarda) return "";
   return x.u === "gut" ? '<span class="ub gut">✓ gut</span>' : '<span class="ub zur">↩ zurück</span>';
 }
 function urteilBox(f){
@@ -793,7 +821,10 @@ function urteilBox(f){
     <div class="ut-hint">Costa und Sarah sind hier durch. Ist der Eintrag gut, setzt der Korrektur-Chat den Haken (mit Notiz im Freigabe-Register). Muss er nochmal in die Bearbeitung, schreib kurz dazu, was nicht passt.</div>
     <div class="ut-knoepfe"><button type="button" class="btn ${x.u==="gut"?"ut-sel-gut":""}" data-ut="gut">✓ Ist gut – Haken</button>
       <button type="button" class="btn ${x.u==="zurueck"?"ut-sel-zur":""}" data-ut="zurueck">↩ Nochmal in die Bearbeitung</button></div>
-    <textarea id="ut_grund" placeholder="Was soll geändert werden? (bei „Nochmal in die Bearbeitung“)">${esc(x.grund||"")}</textarea>
+    <textarea id="ut_grund" placeholder="Was soll geändert werden? (bei „Nochmal in die Bearbeitung“) — Screenshots kannst du hier mit Strg/⌘+V einfügen">${esc(x.grund||"")}</textarea>
+    <div class="ut-bilder">${(x.bilder||[]).map((b,i)=>`<div class="ut-bild"><a href="${esc(b)}" target="_blank" rel="noopener"><img src="${esc(b)}" alt="Screenshot ${i+1}"></a><button type="button" data-ut-bild-weg="${i}" title="Entfernen">✕</button></div>`).join("")}</div>
+    <div class="ut-anhang"><label class="btn" style="cursor:pointer;margin:0">📎 Screenshot anhängen<input type="file" id="utBildDatei" accept="image/*" multiple style="display:none"></label>
+      <span>oder mit Strg/⌘+V einfügen</span><span id="utBildMsg"></span></div>
     <div class="ut-stand">${stand}</div></div>`;
 }
 function urteilBinden(f){
@@ -804,15 +835,30 @@ function urteilBinden(f){
     urteilSetzen(f, b.dataset.ut, grund); box.outerHTML = urteilBox(f); urteilBinden(f); render();
   });
   const weg = box.querySelector("[data-ut-weg]"); if(weg) weg.onclick = () => { urteilSetzen(f, null); box.outerHTML = urteilBox(f); urteilBinden(f); render(); };
+  const datei = document.getElementById("utBildDatei");
+  if(datei) datei.onchange = async () => { for(const file of datei.files) await bildAnhaengen(f, file); };
+  box.addEventListener("paste", async ev => {
+    const bilder = [...(ev.clipboardData||{}).items||[]].filter(it => it.kind === "file" && it.type.startsWith("image/"));
+    if(!bilder.length) return;
+    ev.preventDefault();
+    const g = document.getElementById("ut_grund"); if(g && URTEILE[f.id]){ URTEILE[f.id].grund = g.value; urteileSpeichern(); }
+    for(const it of bilder) await bildAnhaengen(f, it.getAsFile());
+  });
+  box.querySelectorAll("[data-ut-bild-weg]").forEach(b => b.onclick = () => {
+    const x = URTEILE[f.id]; if(!x) return; x.bilder.splice(+b.dataset.utBildWeg, 1);
+    if(!x.u && !x.bilder.length) delete URTEILE[f.id]; urteileSpeichern();
+    box.outerHTML = urteilBox(f); urteilBinden(f);
+  });
 }
 function urteilText(){
   const heute = new Date().toLocaleDateString("de-DE");
   const e = Object.entries(URTEILE).map(([id,x]) => ({id, ...x})).filter(x => !(FOODS.find(f=>f.id===x.id)||{}).reviewed_by_ricarda);
   const gut = e.filter(x=>x.u==="gut"), zur = e.filter(x=>x.u==="zurueck");
   const z = x => `- ${x.name} \`${x.id.slice(0,8)}\` (${x.liste})`;
+  const b = x => (x.bilder||[]).length ? "\n  Screenshots: " + x.bilder.join(" ") : "";
   return [`Entscheidungen aus der Pflegeoberfläche (${heute}) — bitte umsetzen:`, "",
-    `✓ Ist gut – Haken setzen (${gut.length}):`, ...gut.map(z), "",
-    `↩ Nochmal in die Bearbeitung (${zur.length}):`, ...zur.map(x => z(x) + ": " + x.grund)].join("\n");
+    `✓ Ist gut – Haken setzen (${gut.length}):`, ...gut.map(x => z(x) + b(x)), "",
+    `↩ Nochmal in die Bearbeitung (${zur.length}):`, ...zur.map(x => z(x) + ": " + x.grund + b(x))].join("\n");
 }
 function urteilbarRender(durchsicht){
   const bar = document.getElementById("urteilbar"); if(!bar) return;
@@ -820,7 +866,7 @@ function urteilbarRender(durchsicht){
   let geaendert = false;
   Object.keys(URTEILE).forEach(id => { const f = FOODS.find(x=>x.id===id); if(f && f.reviewed_by_ricarda && URTEILE[id].u==="gut"){ delete URTEILE[id]; geaendert = true; } });
   if(geaendert) urteileSpeichern();
-  const e = Object.values(URTEILE), gut = e.filter(x=>x.u==="gut").length, zur = e.length - gut;
+  const e = Object.values(URTEILE).filter(x=>x.u), gut = e.filter(x=>x.u==="gut").length, zur = e.length - gut;
   const zeigen = durchsicht === "pruefung" || durchsicht.startsWith("go:") || e.length > 0;
   bar.hidden = !zeigen; if(!zeigen) return;
   bar.innerHTML = `<b>Deine Entscheidungen:</b> ${gut} ✓ gut · ${zur} ↩ zurück
