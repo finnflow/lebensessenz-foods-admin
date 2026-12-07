@@ -22,7 +22,7 @@
   .aka{color:var(--muted);font-size:12px;margin-top:2px}
 
   /* Farbige Zutaten-/Begründungs-Vorschau */
-  .z-good{color:#2e8b45;font-weight:600}.z-bad{color:#c99000;font-weight:600}.z-warn{color:#c1272d;font-weight:600}.z-neu{color:#8a8276}.z-blitz{color:#6b4fbb;font-weight:600}.z-exp{color:var(--ink)}
+  .z-good{color:#2e8b45;font-weight:600}.z-bad{color:#c99000;font-weight:600}.z-warn{color:#c1272d;font-weight:600}.z-neu{color:#8a8276}.z-blitz{color:#6b4fbb;font-weight:600}.z-sicher{color:#b4570f;font-weight:600}.z-exp{color:var(--ink)}
   .zut-prev,.rsn-prev{font-size:13.5px;line-height:1.7;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:#fdfcfa;margin-bottom:6px;word-break:break-word}
   .rsn-prev div{margin:1px 0}
   .prevlabel{font-size:11px;color:var(--muted);margin:0 0 3px}
@@ -1546,6 +1546,9 @@ function renderReasonColored(text){
     if(istKopf){
       if(lead.includes('🟢')||lead.includes('👍')) cur='z-good';
       else if(lead.includes('🟡')||lead.includes('👎')) cur='z-bad';
+      // „⚠️ Sicherheit“ (Costa 04.12., z. B. Holunder roh, Bärlauch-Verwechslung, Muskatnuss-Menge) ist ein
+      // Sicherheits-Hinweis, KEIN Rot-Auslöser — eigene Farbe, damit er nicht wie „Macht rot“ aussieht (Ricarda 07.12.).
+      else if(lead.includes('⚠') && /^Sicherheit\b/i.test(content)) cur='z-sicher';
       else if(lead.includes('🔴')||lead.includes('⚠')) cur='z-warn';
       else if(lead.includes('⚪')) cur='z-neu';
       // ⚡-Block (Pestizide, Gentechnik …) ist ein Hinweis, kein Pluspunkt — eigene Farbe (Ricarda 04.12.: „als wär es etwas Positives“).
