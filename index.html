@@ -22,7 +22,7 @@
   .aka{color:var(--muted);font-size:12px;margin-top:2px}
 
   /* Farbige Zutaten-/Begründungs-Vorschau */
-  .z-good{color:#2e8b45;font-weight:600}.z-bad{color:#c99000;font-weight:600}.z-warn{color:#c1272d;font-weight:600}.z-neu{color:#8a8276}.z-blitz{color:#6b4fbb;font-weight:600}.z-sicher{color:#b4570f;font-weight:600}.z-exp{color:var(--ink)}
+  .z-good{color:#2e8b45;font-weight:600}.z-bad{color:#c99000;font-weight:600}.z-warn{color:#c1272d;font-weight:600}.z-neu{color:#8a8276}.z-blitz{color:#d97706;font-weight:600}.z-sicher{color:#1d6f7a;font-weight:600}.z-exp{color:var(--ink)}
   .zut-prev,.rsn-prev{font-size:13.5px;line-height:1.7;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:#fdfcfa;margin-bottom:6px;word-break:break-word}
   .rsn-prev div{margin:1px 0}
   .prevlabel{font-size:11px;color:var(--muted);margin:0 0 3px}
@@ -1611,6 +1611,7 @@ function renderReasonColored(text){
       else if(lead.includes('🔴')||lead.includes('⚠')) cur='z-warn';
       else if(lead.includes('⚪')) cur='z-neu';
       // ⚡-Block (Pestizide, Gentechnik …) ist ein Hinweis, kein Pluspunkt — eigene Farbe (Ricarda 04.12.: „als wär es etwas Positives“).
+      // Seit 07.12. kräftiges Orange/Bernstein wie der ⚡ in der Liste (Ricarda im Costa-Chat, „a“); „⚠️ Sicherheit“ dafür Petrol.
       else if(lead.includes('⚡')) cur='z-blitz';
     }
     if(!content){ out.push(`<div>${esc(lead)}</div>`); continue; }
@@ -1663,7 +1664,8 @@ function renderNoteBold(text){
       // Trennkost/Hinweise/Nährwerte unterstreichen ohnehin schon). Die **…**-Marker
       // bleiben in der DB als Struktur-Kennzeichen und werden hier nur entfernt.
       const kopf = esc(t).replace(/&lt;\/?u&gt;/g,'').replace(/\*\*([^*]+)\*\*/g,'$1').replace(/__([^_]+)__/g,'$1');
-      return '<div style="text-decoration:underline'+(i?';margin-top:9px':'')+'">'+kopf+'</div>';
+      // ⚡-Überschriften (Bio-Hinweis, Pestizide, Soja …) in Bernstein wie in der Begründung (Ricarda 07.12.)
+      return '<div style="text-decoration:underline'+(i?';margin-top:9px':'')+(core.includes('⚡')?';color:#d97706;font-weight:600':'')+'">'+kopf+'</div>';
     }
     // Texte mit eigenem Fettdruck (Schreibweise seit 06.10.) bekommen KEIN automatisches
     // Zusatz-Fett — sonst würde die Schlagwort-Liste unten in die gesetzten Gruppen hineinfetten.
