@@ -625,6 +625,7 @@ async function showApp(session){
   $("#whoami").textContent = session.user.email;
   await loadFoods();
   buildFilters();
+  urteileSenden();   // Weg 2: was noch nur im Browser liegt, geht jetzt nach
 }
 $("#loginBtn").onclick = async ()=>{
   $("#loginErr").textContent="";
@@ -788,9 +789,65 @@ function listeName(f){
 }
 function urteilSetzen(f, u, grund){
   const alt = URTEILE[f.id] || {};
-  if(u) URTEILE[f.id] = {...alt, u, grund: grund || "", name: f.name, liste: listeName(f), am: new Date().toISOString().slice(0,10)};
-  else delete URTEILE[f.id];
-  urteileSpeichern();
+  // art für die Datenbank: gut · zurueck (aus einer Durchsicht-Liste) · wunsch (Änderungswunsch an jedem anderen Eintrag)
+  const art = u === "gut" ? "gut" : (inDurchsichtListe(f) && !f.reviewed_by_ricarda ? "zurueck" : "wunsch");
+  if(u) URTEILE[f.id] = {...alt, u, art, grund: grund || "", name: f.name, liste: listeName(f), am: new Date().toISOString().slice(0,10)};
+  else { if(alt.gesendet) URTEIL_WEG[f.id] = alt.name || f.name; delete URTEILE[f.id]; }
+  urteileSpeichern(); urteileSenden();
+}
+// ── Weg 2 (Migration 0024, eingespielt 07.12.2026): jede Entscheidung zusätzlich als Zeile in public.ricarda_rueckmeldungen ──
+// Nur Ricardas Anmeldung darf dort einfügen (Liste papierkorb_berechtigte). Ändert sie später etwas (Grund, Screenshot),
+// geht eine NEUE Zeile hinterher; das Lese-Skript im Connector nimmt je Eintrag die neueste. Zurücknehmen = Zeile „zurueckgenommen“.
+// Klappt das Senden nicht (nicht angemeldet, offline), bleibt alles im Browser und geht beim nächsten Öffnen nach. Kopieren bleibt Rückfall.
+const URTEIL_WEG_KEY = "le_urteile_weg_v1";
+let URTEIL_WEG = (()=>{ try { return JSON.parse(localStorage.getItem(URTEIL_WEG_KEY) || "{}") || {}; } catch(e) { return {}; } })();
+let URTEIL_DB_FEHLER = "";
+let urteilSendetGerade = false, urteilNochmal = false;
+function urteilSignatur(x){ return JSON.stringify([x.art || (x.u==="gut"?"gut":"zurueck"), (x.grund||"").trim(), x.bilder||[]]); }
+function urteilOffen(x){ return !!(x && x.u && x.gesendet !== urteilSignatur(x)); }
+async function urteileSenden(){
+  if(urteilSendetGerade){ urteilNochmal = true; return; }
+  urteilSendetGerade = true;
+  try{
+    const {data:{session}} = await sb.auth.getSession();
+    if(!session){ URTEIL_DB_FEHLER = "nicht angemeldet"; return; }
+    let fehler = "";
+    for(const [id, x] of Object.entries(URTEILE)){
+      if(!urteilOffen(x)) continue;
+      const sig = urteilSignatur(x);
+      const r = await sb.from("ricarda_rueckmeldungen").insert({food_id: id, art: x.art || (x.u==="gut"?"gut":"zurueck"),
+        grund: (x.grund||"").trim() || null, bilder: x.bilder || [], liste: x.liste || null});
+      if(r.error){ fehler = r.error.message; break; }
+      if(URTEILE[id] === x){ x.gesendet = sig; x.gesendet_am = new Date().toISOString(); }
+    }
+    if(!fehler) for(const id of Object.keys(URTEIL_WEG)){
+      if(URTEILE[id]){ delete URTEIL_WEG[id]; continue; }   // inzwischen neu entschieden: die neue Zeile gilt
+      const r = await sb.from("ricarda_rueckmeldungen").insert({food_id: id, art: "zurueckgenommen", liste: null});
+      if(r.error){ fehler = r.error.message; break; }
+      delete URTEIL_WEG[id];
+    }
+    URTEIL_DB_FEHLER = fehler;
+    urteileSpeichern(); try { localStorage.setItem(URTEIL_WEG_KEY, JSON.stringify(URTEIL_WEG)); } catch(e) {}
+  } catch(e){ URTEIL_DB_FEHLER = String(e && e.message || e); }
+  finally {
+    urteilSendetGerade = false;
+    const box = document.getElementById("urteilBox"), st = box && box.querySelector(".ut-stand .ut-db");
+    if(st && box.dataset.fid && URTEILE[box.dataset.fid]) st.innerHTML = urteilDbStand(URTEILE[box.dataset.fid]);
+    const bs = document.getElementById("utDbStand"); if(bs) bs.innerHTML = urteilBarDbStand();
+    if(urteilNochmal){ urteilNochmal = false; urteileSenden(); }
+  }
+}
+function urteilDbStand(x){
+  if(!x || !x.u) return "";
+  if(!urteilOffen(x)) return "✓ Beim Korrektur-Chat angekommen (Datenbank). Costa, Sarah, Sibylle und Ernst sehen es beim nächsten Lauf.";
+  return URTEIL_DB_FEHLER
+    ? `⏳ Noch nicht in der Datenbank (${esc(URTEIL_DB_FEHLER === "nicht angemeldet" ? "bitte anmelden" : "Verbindung klappt gerade nicht")}) — bleibt in diesem Browser und geht automatisch nach. Notfalls „Für den Korrektur-Chat kopieren“.`
+    : "⏳ Wird an den Korrektur-Chat geschickt …";
+}
+function urteilBarDbStand(){
+  const e = Object.values(URTEILE).filter(x=>x.u), offen = e.filter(urteilOffen).length;
+  if(!e.length) return "";
+  return offen ? `⏳ ${offen} noch nicht in der Datenbank${URTEIL_DB_FEHLER ? " — Kopieren ist der Rückfall" : ""}` : "✓ alle beim Korrektur-Chat angekommen";
 }
 // Screenshots zum Verbesserungsvorschlag (Ricarda 04.12.2026): in den Bild-Speicher (Bucket food-photos, Ordner
 // ricarda_hinweise/) wie die Fotos; im Text für den Korrektur-Chat stehen die Links, damit er die Bilder ansehen kann.
@@ -810,7 +867,7 @@ async function bildAnhaengen(f, file){
   if(up.error){ if(msg) msg.textContent = "Hochladen ging nicht (" + up.error.message + ") — bitte den Screenshot direkt im Korrektur-Chat einfügen."; return; }
   const url = sb.storage.from("food-photos").getPublicUrl(pfad).data.publicUrl;
   const x = URTEILE[f.id] || {name: f.name, liste: listeName(f), am: new Date().toISOString().slice(0,10)};
-  x.bilder = [...(x.bilder||[]), url]; URTEILE[f.id] = x; urteileSpeichern();
+  x.bilder = [...(x.bilder||[]), url]; URTEILE[f.id] = x; urteileSpeichern(); urteileSenden();
   const box = document.getElementById("urteilBox"); if(box){ box.outerHTML = urteilBox(f); urteilBinden(f); }
   const m2 = document.getElementById("utBildMsg"); if(m2) m2.textContent = "Screenshot angehängt.";
 }
@@ -822,16 +879,16 @@ function urteilBox(f){
   const x = URTEILE[f.id] || {};
   // Außerhalb der Durchsicht-Listen (oder mit Haken): nur Änderungswunsch, kein Haken-Knopf (Ricarda 04.12.).
   const nurWunsch = !inDurchsichtListe(f) || f.reviewed_by_ricarda;
-  const stand = x.u ? `✓ Gespeichert (in diesem Browser) — Deine Entscheidung vom ${esc(x.am)}: <b>${x.u==="gut"?"✓ ist gut":"↩ nochmal in die Bearbeitung"}</b> · <a data-ut-weg>zurücknehmen</a><br>Den Knopf „Speichern“ unten brauchst du dafür nicht.` : "Noch nicht entschieden.";
-  if(nurWunsch) return `<details class="urteil" id="urteilBox" ${x.u?"open":""}><summary class="ut-kopf" style="cursor:pointer">✎ Änderungswunsch${x.u?" — notiert":""}</summary>
-    <div class="ut-hint">Was soll an diesem Eintrag anders werden? Schreib es kurz auf und häng bei Bedarf Screenshots an. Es kommt mit „Für den Korrektur-Chat kopieren“ zu Costa und Sarah.</div>
+  const stand = x.u ? `✓ Gespeichert — Deine Entscheidung vom ${esc(x.am)}: <b>${x.u==="gut"?"✓ ist gut":"↩ nochmal in die Bearbeitung"}</b> · <a data-ut-weg>zurücknehmen</a><br><span class="ut-db">${urteilDbStand(x)}</span><br>Den Knopf „Speichern“ unten brauchst du dafür nicht.` : "Noch nicht entschieden.";
+  if(nurWunsch) return `<details class="urteil" id="urteilBox" data-fid="${esc(f.id)}" ${x.u?"open":""}><summary class="ut-kopf" style="cursor:pointer">✎ Änderungswunsch${x.u?" — notiert":""}</summary>
+    <div class="ut-hint">Was soll an diesem Eintrag anders werden? Schreib es kurz auf und häng bei Bedarf Screenshots an. Mit „Änderungswunsch notieren“ geht es direkt an den Korrektur-Chat und von dort zu Costa und Sarah.</div>
     <textarea id="ut_grund" placeholder="Was soll geändert werden? — Screenshots kannst du hier mit Strg/⌘+V einfügen">${esc(x.grund||"")}</textarea>
     <div class="ut-knoepfe" style="margin-top:8px"><button type="button" class="btn ${x.u==="zurueck"?"ut-sel-zur":""}" data-ut="zurueck">✎ Änderungswunsch notieren</button></div>
     <div class="ut-bilder">${(x.bilder||[]).map((b,i)=>`<div class="ut-bild"><a href="${esc(b)}" target="_blank" rel="noopener"><img src="${esc(b)}" alt="Screenshot ${i+1}"></a><button type="button" data-ut-bild-weg="${i}" title="Entfernen">✕</button></div>`).join("")}</div>
     <div class="ut-anhang"><label class="btn" style="cursor:pointer;margin:0">📎 Screenshot anhängen<input type="file" id="utBildDatei" accept="image/*" multiple style="display:none"></label>
       <span>oder mit Strg/⌘+V einfügen</span><span id="utBildMsg"></span></div>
-    <div class="ut-stand">${x.u ? `✓ Notiert (in diesem Browser) am ${esc(x.am)} · <a data-ut-weg>löschen</a><br>Den Knopf „Speichern“ unten brauchst du dafür nicht.` : "Noch nichts notiert."}</div></details>`;
-  return `<div class="urteil" id="urteilBox"><div class="ut-kopf">Deine Entscheidung · ${esc(listeName(f))}</div>
+    <div class="ut-stand">${x.u ? `✓ Notiert am ${esc(x.am)} · <a data-ut-weg>zurücknehmen</a><br><span class="ut-db">${urteilDbStand(x)}</span><br>Den Knopf „Speichern“ unten brauchst du dafür nicht.` : "Noch nichts notiert."}</div></details>`;
+  return `<div class="urteil" id="urteilBox" data-fid="${esc(f.id)}"><div class="ut-kopf">Deine Entscheidung · ${esc(listeName(f))}</div>
     <div class="ut-hint">Costa und Sarah sind hier durch. Ist der Eintrag gut, setzt der Korrektur-Chat den Haken (mit Notiz im Freigabe-Register). Muss er nochmal in die Bearbeitung, schreib kurz dazu, was nicht passt.</div>
     <div class="ut-knoepfe"><button type="button" class="btn ${x.u==="gut"?"ut-sel-gut":""}" data-ut="gut">✓ Ist gut – Haken</button>
       <button type="button" class="btn ${x.u==="zurueck"?"ut-sel-zur":""}" data-ut="zurueck">↩ Nochmal in die Bearbeitung</button></div>
@@ -886,6 +943,7 @@ function urteilbarRender(durchsicht){
   const zeigen = durchsicht === "pruefung" || durchsicht.startsWith("go:") || e.length > 0;
   bar.hidden = !zeigen; if(!zeigen) return;
   bar.innerHTML = `<b>Deine Entscheidungen:</b> ${gut} ✓ gut · ${zur} ↩ zurück / Änderungswünsche
+    <span id="utDbStand" class="muted" style="font-size:12px">${urteilBarDbStand()}</span>
     <button type="button" class="btn" id="utKopieren" ${e.length?"":"disabled"}>📋 Für den Korrektur-Chat kopieren</button>
     <button type="button" class="btn ghost" id="utLeeren" ${e.length?"":"disabled"}>Liste leeren</button>
     <span class="muted" id="utMsg" style="font-size:12px"></span><textarea id="utText" hidden readonly></textarea>`;
@@ -896,7 +954,8 @@ function urteilbarRender(durchsicht){
     catch(err) { ta.select(); document.getElementById("utMsg").textContent = "Bitte den Text unten markieren und kopieren."; }
   };
   document.getElementById("utLeeren").onclick = () => {
-    if(!confirm("Alle gespeicherten Entscheidungen in diesem Browser löschen? (Erst, wenn du sie an den Korrektur-Chat gegeben hast.)")) return;
+    if(Object.values(URTEILE).some(urteilOffen)){ if(!confirm("Einige Entscheidungen sind noch NICHT beim Korrektur-Chat angekommen. Trotzdem aus diesem Browser löschen?")) return; }
+    else if(!confirm("Die Liste in diesem Browser leeren? Beim Korrektur-Chat ist alles schon angekommen.")) return;
     URTEILE = {}; urteileSpeichern(); render();
   };
 }
