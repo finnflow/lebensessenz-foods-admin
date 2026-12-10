@@ -787,24 +787,57 @@ function listeName(f){
   if(Object.prototype.hasOwnProperty.call(PRUEFUNG_OFFEN, f.id)) return "Prüfung offen";
   return (f.brand||"").trim() ? "Markenprodukt" : "Änderungswunsch";
 }
+// ── Entscheidungen je Eintrag (Ricarda 03.12./04.12., neu gebaut 10.12.2026) ──
+// Seit 10.12.: „Ist gut – Haken“ und „Nochmal in die Bearbeitung“ bei JEDEM Eintrag ohne Haken (nicht nur in den Go-Listen);
+// mit Haken bleibt „Änderungswunsch“. Zu einem Eintrag lassen sich beliebig viele Punkte nachtragen: jeder Punkt geht als
+// eigene Zeile an den Korrektur-Chat, schon gesendete Punkte bleiben stehen und werden nicht überschrieben (Ricarda 10.12.).
+// x = {u: "gut"|"zurueck", name, liste, am, punkte: [{art, grund, bilder, am, gesendet}], gut_gesendet, grund (Entwurf), bilder (Entwurf)}
+function urteilSignaturAlt(x){ return JSON.stringify([x.art || (x.u==="gut"?"gut":"zurueck"), (x.grund||"").trim(), x.bilder||[]]); }
+function urteilMigrieren(x){
+  if(!x || Array.isArray(x.punkte)) return x;
+  const warGesendet = x.gesendet !== undefined && x.gesendet === urteilSignaturAlt(x);
+  x.punkte = [];
+  if(x.u && x.u !== "gut" && ((x.grund||"").trim() || (x.bilder||[]).length)){
+    x.punkte.push({art: x.art || "zurueck", grund: (x.grund||"").trim(), bilder: x.bilder || [], am: x.am, gesendet: warGesendet});
+    x.grund = ""; x.bilder = [];
+  }
+  if(x.u === "gut") x.gut_gesendet = warGesendet;
+  delete x.gesendet; delete x.gesendet_am;
+  return x;
+}
+Object.values(URTEILE).forEach(urteilMigrieren);
+function urteilHeute(){ return new Date().toISOString().slice(0,10); }
+function urteilEintrag(f){
+  const x = urteilMigrieren(URTEILE[f.id] || {punkte: []});
+  x.name = f.name; x.liste = listeName(f); URTEILE[f.id] = x; return x;
+}
 function urteilSetzen(f, u, grund){
-  const alt = URTEILE[f.id] || {};
-  // art für die Datenbank: gut · zurueck (aus einer Durchsicht-Liste) · wunsch (Änderungswunsch an jedem anderen Eintrag)
-  const art = u === "gut" ? "gut" : (inDurchsichtListe(f) && !f.reviewed_by_ricarda ? "zurueck" : "wunsch");
-  if(u) URTEILE[f.id] = {...alt, u, art, grund: grund || "", name: f.name, liste: listeName(f), am: new Date().toISOString().slice(0,10)};
-  else { if(alt.gesendet) URTEIL_WEG[f.id] = alt.name || f.name; delete URTEILE[f.id]; }
+  const alt = URTEILE[f.id] ? urteilMigrieren(URTEILE[f.id]) : null;
+  if(!u){   // zurücknehmen: alles zu diesem Eintrag
+    if(alt && (alt.gut_gesendet || (alt.punkte||[]).some(p=>p.gesendet))) URTEIL_WEG[f.id] = alt.name || f.name;
+    delete URTEILE[f.id]; urteileSpeichern(); urteileSenden(); return;
+  }
+  const x = urteilEintrag(f);
+  if(u === "gut"){
+    x.u = "gut"; x.gut_gesendet = false; x.am = urteilHeute();
+    x.punkte = []; x.grund = ""; x.bilder = [];   // „Ist gut“ schließt frühere Punkte ab (das Lese-Skript vermerkt sie als erledigt)
+  } else {
+    const art = f.reviewed_by_ricarda ? "wunsch" : "zurueck";
+    if(x.u === "gut" && !x.gut_gesendet){ x.gut_gesendet = true; }   // „gut“ war noch nicht unterwegs: einfach verwerfen
+    x.u = "zurueck"; x.am = urteilHeute();
+    x.punkte.push({art, grund: (grund||"").trim(), bilder: x.bilder || [], am: urteilHeute(), gesendet: false});
+    x.grund = ""; x.bilder = [];
+  }
   urteileSpeichern(); urteileSenden();
 }
-// ── Weg 2 (Migration 0024, eingespielt 07.12.2026): jede Entscheidung zusätzlich als Zeile in public.ricarda_rueckmeldungen ──
-// Nur Ricardas Anmeldung darf dort einfügen (Liste papierkorb_berechtigte). Ändert sie später etwas (Grund, Screenshot),
-// geht eine NEUE Zeile hinterher; das Lese-Skript im Connector nimmt je Eintrag die neueste. Zurücknehmen = Zeile „zurueckgenommen“.
-// Klappt das Senden nicht (nicht angemeldet, offline), bleibt alles im Browser und geht beim nächsten Öffnen nach. Kopieren bleibt Rückfall.
+// ── Weg 2 (Migration 0024, seit 07.12.2026): jede Entscheidung als Zeile in public.ricarda_rueckmeldungen ──
+// Nur Ricardas Anmeldung darf einfügen (Liste papierkorb_berechtigte). Klappt das Senden nicht (nicht angemeldet, offline),
+// bleibt alles im Browser und geht beim nächsten Öffnen nach. Kopieren bleibt Rückfall.
 const URTEIL_WEG_KEY = "le_urteile_weg_v1";
 let URTEIL_WEG = (()=>{ try { return JSON.parse(localStorage.getItem(URTEIL_WEG_KEY) || "{}") || {}; } catch(e) { return {}; } })();
 let URTEIL_DB_FEHLER = "";
 let urteilSendetGerade = false, urteilNochmal = false;
-function urteilSignatur(x){ return JSON.stringify([x.art || (x.u==="gut"?"gut":"zurueck"), (x.grund||"").trim(), x.bilder||[]]); }
-function urteilOffen(x){ return !!(x && x.u && x.gesendet !== urteilSignatur(x)); }
+function urteilOffen(x){ return !!(x && ((x.u === "gut" && !x.gut_gesendet) || (x.punkte||[]).some(p => !p.gesendet))); }
 async function urteileSenden(){
   if(urteilSendetGerade){ urteilNochmal = true; return; }
   urteilSendetGerade = true;
@@ -812,16 +845,23 @@ async function urteileSenden(){
     const {data:{session}} = await sb.auth.getSession();
     if(!session){ URTEIL_DB_FEHLER = "nicht angemeldet"; return; }
     let fehler = "";
-    for(const [id, x] of Object.entries(URTEILE)){
-      if(!urteilOffen(x)) continue;
-      const sig = urteilSignatur(x);
-      const r = await sb.from("ricarda_rueckmeldungen").insert({food_id: id, art: x.art || (x.u==="gut"?"gut":"zurueck"),
-        grund: (x.grund||"").trim() || null, bilder: x.bilder || [], liste: x.liste || null});
-      if(r.error){ fehler = r.error.message; break; }
-      if(URTEILE[id] === x){ x.gesendet = sig; x.gesendet_am = new Date().toISOString(); }
+    aussen: for(const [id, x] of Object.entries(URTEILE)){
+      urteilMigrieren(x);
+      if(x.u === "gut" && !x.gut_gesendet){
+        const r = await sb.from("ricarda_rueckmeldungen").insert({food_id: id, art: "gut", grund: null, bilder: [], liste: x.liste || null});
+        if(r.error){ fehler = r.error.message; break; }
+        x.gut_gesendet = true;
+      }
+      for(const p of (x.punkte||[])){
+        if(p.gesendet) continue;
+        const r = await sb.from("ricarda_rueckmeldungen").insert({food_id: id, art: p.art || "zurueck",
+          grund: p.grund || null, bilder: p.bilder || [], liste: x.liste || null});
+        if(r.error){ fehler = r.error.message; break aussen; }
+        p.gesendet = true;
+      }
     }
     if(!fehler) for(const id of Object.keys(URTEIL_WEG)){
-      if(URTEILE[id]){ delete URTEIL_WEG[id]; continue; }   // inzwischen neu entschieden: die neue Zeile gilt
+      if(URTEILE[id]){ delete URTEIL_WEG[id]; continue; }
       const r = await sb.from("ricarda_rueckmeldungen").insert({food_id: id, art: "zurueckgenommen", liste: null});
       if(r.error){ fehler = r.error.message; break; }
       delete URTEIL_WEG[id];
@@ -831,26 +871,23 @@ async function urteileSenden(){
   } catch(e){ URTEIL_DB_FEHLER = String(e && e.message || e); }
   finally {
     urteilSendetGerade = false;
-    const box = document.getElementById("urteilBox"), st = box && box.querySelector(".ut-stand .ut-db");
-    if(st && box.dataset.fid && URTEILE[box.dataset.fid]) st.innerHTML = urteilDbStand(URTEILE[box.dataset.fid]);
+    const box = document.getElementById("urteilBox");
+    if(box && box.dataset.fid){ const f = FOODS.find(y=>y.id===box.dataset.fid); if(f){ const offen = box.open; const g = (document.getElementById("ut_grund")||{}).value; box.outerHTML = urteilBox(f); urteilBinden(f); const nb = document.getElementById("urteilBox"); if(nb && offen) nb.open = true; const ng = document.getElementById("ut_grund"); if(ng && g) ng.value = g; } }
     const bs = document.getElementById("utDbStand"); if(bs) bs.innerHTML = urteilBarDbStand();
     if(urteilNochmal){ urteilNochmal = false; urteileSenden(); }
   }
 }
-function urteilDbStand(x){
-  if(!x || !x.u) return "";
-  if(!urteilOffen(x)) return "✓ Beim Korrektur-Chat angekommen (Datenbank). Costa, Sarah, Sibylle und Ernst sehen es beim nächsten Lauf.";
-  return URTEIL_DB_FEHLER
-    ? `⏳ Noch nicht in der Datenbank (${esc(URTEIL_DB_FEHLER === "nicht angemeldet" ? "bitte anmelden" : "Verbindung klappt gerade nicht")}) — bleibt in diesem Browser und geht automatisch nach. Notfalls „Für den Korrektur-Chat kopieren“.`
-    : "⏳ Wird an den Korrektur-Chat geschickt …";
+function urteilZeichen(gesendet){
+  if(gesendet) return '<span title="Beim Korrektur-Chat angekommen">✓ angekommen</span>';
+  return URTEIL_DB_FEHLER ? `<span title="${esc(URTEIL_DB_FEHLER)}">⏳ noch nicht angekommen (${URTEIL_DB_FEHLER === "nicht angemeldet" ? "bitte anmelden" : "Verbindung klappt gerade nicht"}) — geht automatisch nach</span>` : "⏳ wird geschickt …";
 }
 function urteilBarDbStand(){
   const e = Object.values(URTEILE).filter(x=>x.u), offen = e.filter(urteilOffen).length;
   if(!e.length) return "";
   return offen ? `⏳ ${offen} noch nicht in der Datenbank${URTEIL_DB_FEHLER ? " — Kopieren ist der Rückfall" : ""}` : "✓ alle beim Korrektur-Chat angekommen";
 }
-// Screenshots zum Verbesserungsvorschlag (Ricarda 04.12.2026): in den Bild-Speicher (Bucket food-photos, Ordner
-// ricarda_hinweise/) wie die Fotos; im Text für den Korrektur-Chat stehen die Links, damit er die Bilder ansehen kann.
+// Screenshots (Ricarda 04.12.2026): in den Bild-Speicher (Bucket food-photos, Ordner ricarda_hinweise/). Sie gehören zum
+// Punkt, der gerade geschrieben wird, und gehen mit „… notieren“ zusammen mit ihm los.
 async function bildVerkleinern(file){
   try{
     const bmp = await createImageBitmap(file), max = 1800, k = Math.min(1, max / Math.max(bmp.width, bmp.height));
@@ -861,83 +898,104 @@ async function bildVerkleinern(file){
 }
 async function bildAnhaengen(f, file){
   const msg = document.getElementById("utBildMsg"); if(msg) msg.textContent = "Lade hoch …";
+  const g = (document.getElementById("ut_grund")||{}).value;
   const blob = await bildVerkleinern(file);
   const pfad = `ricarda_hinweise/${f.id.slice(0,8)}_${Date.now()}.jpg`;
   const up = await sb.storage.from("food-photos").upload(pfad, blob, {contentType: "image/jpeg", upsert: false});
   if(up.error){ if(msg) msg.textContent = "Hochladen ging nicht (" + up.error.message + ") — bitte den Screenshot direkt im Korrektur-Chat einfügen."; return; }
   const url = sb.storage.from("food-photos").getPublicUrl(pfad).data.publicUrl;
-  const x = URTEILE[f.id] || {name: f.name, liste: listeName(f), am: new Date().toISOString().slice(0,10)};
-  x.bilder = [...(x.bilder||[]), url]; URTEILE[f.id] = x; urteileSpeichern(); urteileSenden();
-  const box = document.getElementById("urteilBox"); if(box){ box.outerHTML = urteilBox(f); urteilBinden(f); }
-  const m2 = document.getElementById("utBildMsg"); if(m2) m2.textContent = "Screenshot angehängt.";
+  const x = urteilEintrag(f); if(g !== undefined) x.grund = g;
+  x.bilder = [...(x.bilder||[]), url]; urteileSpeichern();
+  const box = document.getElementById("urteilBox"); const offen = box && box.open;
+  if(box){ box.outerHTML = urteilBox(f); urteilBinden(f); const nb = document.getElementById("urteilBox"); if(nb && offen) nb.open = true; }
+  const m2 = document.getElementById("utBildMsg"); if(m2) m2.textContent = "Screenshot angehängt — er geht mit „notieren“ zusammen mit dem Text los.";
 }
 function urteilBadge(f){
   const x = URTEILE[f.id]; if(!x || !x.u || f.reviewed_by_ricarda) return "";
   return x.u === "gut" ? '<span class="ub gut">✓ gut</span>' : '<span class="ub zur">↩ zurück</span>';
 }
+function urteilPunkteHtml(x){
+  const p = (x.punkte||[]);
+  if(!p.length) return "";
+  return `<div class="ut-punkte"><div class="ut-hint" style="margin:6px 0 2px"><b>Deine Punkte zu diesem Eintrag:</b></div><ol style="margin:0 0 6px 18px;padding:0">${p.map(q =>
+    `<li style="margin:3px 0">${esc(q.grund || "(nur Screenshot)")}${(q.bilder||[]).length ? ` · ${(q.bilder||[]).map((b,i)=>`<a href="${esc(b)}" target="_blank" rel="noopener">Bild ${i+1}</a>`).join(" ")}` : ""}<br><small class="muted">${esc(q.am||"")} · ${urteilZeichen(q.gesendet)}</small></li>`).join("")}</ol></div>`;
+}
+function urteilEntwurfHtml(x, platzhalter){
+  return `<textarea id="ut_grund" placeholder="${esc(platzhalter)} — Screenshots kannst du hier mit Strg/⌘+V einfügen">${esc(x.grund||"")}</textarea>
+    <div class="ut-bilder">${(x.bilder||[]).map((b,i)=>`<div class="ut-bild"><a href="${esc(b)}" target="_blank" rel="noopener"><img src="${esc(b)}" alt="Screenshot ${i+1}"></a><button type="button" data-ut-bild-weg="${i}" title="Entfernen">✕</button></div>`).join("")}</div>
+    <div class="ut-anhang"><label class="btn" style="cursor:pointer;margin:0">📎 Screenshot anhängen<input type="file" id="utBildDatei" accept="image/*" multiple style="display:none"></label>
+      <span>oder mit Strg/⌘+V einfügen</span><span id="utBildMsg"></span></div>`;
+}
 function urteilBox(f){
-  const x = URTEILE[f.id] || {};
-  // Außerhalb der Durchsicht-Listen (oder mit Haken): nur Änderungswunsch, kein Haken-Knopf (Ricarda 04.12.).
-  const nurWunsch = !inDurchsichtListe(f) || f.reviewed_by_ricarda;
-  const stand = x.u ? `✓ Gespeichert — Deine Entscheidung vom ${esc(x.am)}: <b>${x.u==="gut"?"✓ ist gut":"↩ nochmal in die Bearbeitung"}</b> · <a data-ut-weg>zurücknehmen</a><br><span class="ut-db">${urteilDbStand(x)}</span><br>Den Knopf „Speichern“ unten brauchst du dafür nicht.` : "Noch nicht entschieden.";
-  if(nurWunsch) return `<details class="urteil" id="urteilBox" data-fid="${esc(f.id)}" ${x.u?"open":""}><summary class="ut-kopf" style="cursor:pointer">✎ Änderungswunsch${x.u?" — notiert":""}</summary>
-    <div class="ut-hint">Was soll an diesem Eintrag anders werden? Schreib es kurz auf und häng bei Bedarf Screenshots an. Mit „Änderungswunsch notieren“ geht es direkt an den Korrektur-Chat und von dort zu Costa und Sarah.</div>
-    <textarea id="ut_grund" placeholder="Was soll geändert werden? — Screenshots kannst du hier mit Strg/⌘+V einfügen">${esc(x.grund||"")}</textarea>
-    <div class="ut-knoepfe" style="margin-top:8px"><button type="button" class="btn ${x.u==="zurueck"?"ut-sel-zur":""}" data-ut="zurueck">✎ Änderungswunsch notieren</button></div>
-    <div class="ut-bilder">${(x.bilder||[]).map((b,i)=>`<div class="ut-bild"><a href="${esc(b)}" target="_blank" rel="noopener"><img src="${esc(b)}" alt="Screenshot ${i+1}"></a><button type="button" data-ut-bild-weg="${i}" title="Entfernen">✕</button></div>`).join("")}</div>
-    <div class="ut-anhang"><label class="btn" style="cursor:pointer;margin:0">📎 Screenshot anhängen<input type="file" id="utBildDatei" accept="image/*" multiple style="display:none"></label>
-      <span>oder mit Strg/⌘+V einfügen</span><span id="utBildMsg"></span></div>
-    <div class="ut-stand">${x.u ? `✓ Notiert am ${esc(x.am)} · <a data-ut-weg>zurücknehmen</a><br><span class="ut-db">${urteilDbStand(x)}</span><br>Den Knopf „Speichern“ unten brauchst du dafür nicht.` : "Noch nichts notiert."}</div></details>`;
+  const x = URTEILE[f.id] ? urteilMigrieren(URTEILE[f.id]) : {punkte: []};
+  const hatPunkte = (x.punkte||[]).length > 0;
+  if(f.reviewed_by_ricarda){   // mit Haken: nur Änderungswünsche, beliebig viele
+    return `<details class="urteil" id="urteilBox" data-fid="${esc(f.id)}" ${hatPunkte?"open":""}><summary class="ut-kopf" style="cursor:pointer">✎ Änderungswunsch${hatPunkte?` — ${x.punkte.length} notiert`:""}</summary>
+    <div class="ut-hint">Der Eintrag hat schon deinen Haken. Was soll trotzdem noch anders werden? Jeder Punkt geht einzeln an den Korrektur-Chat und von dort zu Costa, Sarah oder Ernst.</div>
+    ${urteilPunkteHtml(x)}
+    ${urteilEntwurfHtml(x, hatPunkte ? "Noch ein Punkt?" : "Was soll geändert werden?")}
+    <div class="ut-knoepfe" style="margin-top:8px"><button type="button" class="btn" data-ut="zurueck">${hatPunkte?"➕ Weiteren Punkt notieren":"✎ Änderungswunsch notieren"}</button></div>
+    <div class="ut-stand">${hatPunkte ? `<a data-ut-weg>alle Punkte zurücknehmen</a> · ` : ""}Den Knopf „Speichern“ unten brauchst du dafür nicht.</div></details>`;
+  }
+  const inListe = inDurchsichtListe(f);
+  const hint = inListe
+    ? "Costa und Sarah sind hier durch. Ist der Eintrag gut, setzt der Korrektur-Chat den Haken (mit Notiz). Muss er nochmal in die Bearbeitung, schreib kurz dazu, was nicht passt — du kannst später jederzeit weitere Punkte nachtragen."
+    : "Dieser Eintrag steht in keiner Go-Liste. Ist er gut, prüft der Korrektur-Chat vor dem Haken, ob Costa und Sarah schon ganz durch sind. Muss er nochmal in die Bearbeitung, schreib kurz dazu, was nicht passt — weitere Punkte kannst du jederzeit nachtragen.";
+  const stand = x.u === "gut"
+    ? `✓ Deine Entscheidung vom ${esc(x.am)}: <b>✓ ist gut</b> · ${urteilZeichen(x.gut_gesendet)} · <a data-ut-weg>zurücknehmen</a>`
+    : hatPunkte ? `↩ <b>Nochmal in die Bearbeitung</b> · <a data-ut-weg>alle Punkte zurücknehmen</a>` : "Noch nicht entschieden.";
   return `<div class="urteil" id="urteilBox" data-fid="${esc(f.id)}"><div class="ut-kopf">Deine Entscheidung · ${esc(listeName(f))}</div>
-    <div class="ut-hint">Costa und Sarah sind hier durch. Ist der Eintrag gut, setzt der Korrektur-Chat den Haken (mit Notiz im Freigabe-Register). Muss er nochmal in die Bearbeitung, schreib kurz dazu, was nicht passt.</div>
-    <div class="ut-knoepfe"><button type="button" class="btn ${x.u==="gut"?"ut-sel-gut":""}" data-ut="gut">✓ Ist gut – Haken</button>
-      <button type="button" class="btn ${x.u==="zurueck"?"ut-sel-zur":""}" data-ut="zurueck">↩ Nochmal in die Bearbeitung</button></div>
-    <textarea id="ut_grund" placeholder="Was soll geändert werden? (bei „Nochmal in die Bearbeitung“) — Screenshots kannst du hier mit Strg/⌘+V einfügen">${esc(x.grund||"")}</textarea>
-    <div class="ut-bilder">${(x.bilder||[]).map((b,i)=>`<div class="ut-bild"><a href="${esc(b)}" target="_blank" rel="noopener"><img src="${esc(b)}" alt="Screenshot ${i+1}"></a><button type="button" data-ut-bild-weg="${i}" title="Entfernen">✕</button></div>`).join("")}</div>
-    <div class="ut-anhang"><label class="btn" style="cursor:pointer;margin:0">📎 Screenshot anhängen<input type="file" id="utBildDatei" accept="image/*" multiple style="display:none"></label>
-      <span>oder mit Strg/⌘+V einfügen</span><span id="utBildMsg"></span></div>
-    <div class="ut-stand">${stand}</div></div>`;
+    <div class="ut-hint">${hint}</div>
+    ${urteilPunkteHtml(x)}
+    ${urteilEntwurfHtml(x, hatPunkte ? "Noch ein Punkt? (für „Weiteren Punkt notieren“)" : "Was soll geändert werden? (bei „Nochmal in die Bearbeitung“)")}
+    <div class="ut-knoepfe" style="margin-top:8px"><button type="button" class="btn ${x.u==="gut"?"ut-sel-gut":""}" data-ut="gut">✓ Ist gut – Haken</button>
+      <button type="button" class="btn ${x.u==="zurueck"?"ut-sel-zur":""}" data-ut="zurueck">${hatPunkte?"➕ Weiteren Punkt notieren":"↩ Nochmal in die Bearbeitung"}</button></div>
+    <div class="ut-stand">${stand}<br>Den Knopf „Speichern“ unten brauchst du dafür nicht.</div></div>`;
 }
 function urteilBinden(f){
   const box = document.getElementById("urteilBox"); if(!box) return;
+  const neu = () => { const offen = box.tagName === "DETAILS" && box.open; box.outerHTML = urteilBox(f); urteilBinden(f); render();
+    const nb = document.getElementById("urteilBox"); if(nb && offen) nb.open = true; };
   box.querySelectorAll("[data-ut]").forEach(b => b.onclick = () => {
     const grund = (document.getElementById("ut_grund")||{}).value || "";
-    if(b.dataset.ut === "zurueck" && !grund.trim()){ alert("Bitte kurz dazuschreiben, was geändert werden soll."); return; }
-    const offen = box.tagName === "DETAILS";
-    urteilSetzen(f, b.dataset.ut, grund); box.outerHTML = urteilBox(f); urteilBinden(f); render();
-    if(offen){ const nb = document.getElementById("urteilBox"); if(nb) nb.open = true; }
+    const x = URTEILE[f.id];
+    if(b.dataset.ut === "zurueck" && !grund.trim() && !((x && x.bilder)||[]).length){ alert("Bitte kurz dazuschreiben, was geändert werden soll."); return; }
+    if(b.dataset.ut === "gut" && x && (x.punkte||[]).length && !confirm("Zu diesem Eintrag stehen schon Punkte zur Bearbeitung. Trotzdem „Ist gut“? Die Punkte gelten dann als erledigt.")) return;
+    urteilSetzen(f, b.dataset.ut, grund); neu();
   });
-  const weg = box.querySelector("[data-ut-weg]"); if(weg) weg.onclick = () => { urteilSetzen(f, null); box.outerHTML = urteilBox(f); urteilBinden(f); render(); };
+  box.querySelectorAll("[data-ut-weg]").forEach(weg => weg.onclick = () => { urteilSetzen(f, null); neu(); });
+  const ta = document.getElementById("ut_grund");
+  if(ta) ta.addEventListener("input", () => { const x = urteilEintrag(f); x.grund = ta.value; if(!x.u && !x.grund && !(x.bilder||[]).length && !(x.punkte||[]).length) delete URTEILE[f.id]; urteileSpeichern(); });
   const datei = document.getElementById("utBildDatei");
   if(datei) datei.onchange = async () => { for(const file of datei.files) await bildAnhaengen(f, file); };
   box.addEventListener("paste", async ev => {
     const bilder = [...(ev.clipboardData||{}).items||[]].filter(it => it.kind === "file" && it.type.startsWith("image/"));
     if(!bilder.length) return;
     ev.preventDefault();
-    const g = document.getElementById("ut_grund"); if(g && URTEILE[f.id]){ URTEILE[f.id].grund = g.value; urteileSpeichern(); }
     for(const it of bilder) await bildAnhaengen(f, it.getAsFile());
   });
   box.querySelectorAll("[data-ut-bild-weg]").forEach(b => b.onclick = () => {
-    const x = URTEILE[f.id]; if(!x) return; x.bilder.splice(+b.dataset.utBildWeg, 1);
-    if(!x.u && !x.bilder.length) delete URTEILE[f.id]; urteileSpeichern();
-    box.outerHTML = urteilBox(f); urteilBinden(f);
+    const x = URTEILE[f.id]; if(!x) return; (x.bilder||[]).splice(+b.dataset.utBildWeg, 1);
+    if(!x.u && !(x.bilder||[]).length && !(x.punkte||[]).length && !x.grund) delete URTEILE[f.id]; urteileSpeichern();
+    const offen = box.open; box.outerHTML = urteilBox(f); urteilBinden(f); const nb = document.getElementById("urteilBox"); if(nb && offen) nb.open = true;
   });
 }
 function urteilText(){
   const heute = new Date().toLocaleDateString("de-DE");
-  const e = Object.entries(URTEILE).map(([id,x]) => ({id, ...x})).filter(x => !(FOODS.find(f=>f.id===x.id)||{}).reviewed_by_ricarda);
-  const gut = e.filter(x=>x.u==="gut"), zur = e.filter(x=>x.u==="zurueck");
+  const e = Object.entries(URTEILE).map(([id,x]) => ({id, ...urteilMigrieren(x)})).filter(x => x.u);
+  const gut = e.filter(x=>x.u==="gut" && !(FOODS.find(f=>f.id===x.id)||{}).reviewed_by_ricarda), zur = e.filter(x=>(x.punkte||[]).length);
   const z = x => `- ${x.name} \`${x.id.slice(0,8)}\` (${x.liste})`;
-  const b = x => (x.bilder||[]).length ? "\n  Screenshots: " + x.bilder.join(" ") : "";
+  const pz = p => `\n  • ${p.grund || "(nur Screenshot)"}${(p.bilder||[]).length ? " — Screenshots: " + p.bilder.join(" ") : ""}`;
   return [`Entscheidungen aus der Pflegeoberfläche (${heute}) — bitte umsetzen:`, "",
-    `✓ Ist gut – Haken setzen (${gut.length}):`, ...gut.map(x => z(x) + b(x)), "",
-    `↩ Nochmal in die Bearbeitung / Änderungswünsche (${zur.length}):`, ...zur.map(x => z(x) + ": " + x.grund + b(x))].join("\n");
+    `✓ Ist gut – Haken setzen (${gut.length}):`, ...gut.map(z), "",
+    `↩ Nochmal in die Bearbeitung / Änderungswünsche (${zur.length}):`, ...zur.map(x => z(x) + x.punkte.map(pz).join(""))].join("\n");
 }
 function urteilbarRender(durchsicht){
   const bar = document.getElementById("urteilbar"); if(!bar) return;
-  // Erledigte (Haken inzwischen gesetzt) fallen von selbst heraus.
+  // Erledigte („gut“ und Haken inzwischen gesetzt, alles angekommen) fallen von selbst heraus.
   let geaendert = false;
-  Object.keys(URTEILE).forEach(id => { const f = FOODS.find(x=>x.id===id); if(f && f.reviewed_by_ricarda && URTEILE[id].u==="gut"){ delete URTEILE[id]; geaendert = true; } });
+  Object.keys(URTEILE).forEach(id => { const f = FOODS.find(x=>x.id===id), x = urteilMigrieren(URTEILE[id]);
+    if(f && f.reviewed_by_ricarda && x.u==="gut" && !urteilOffen(x)){ delete URTEILE[id]; geaendert = true; } });
   if(geaendert) urteileSpeichern();
   const e = Object.values(URTEILE).filter(x=>x.u), gut = e.filter(x=>x.u==="gut").length, zur = e.length - gut;
   const zeigen = durchsicht === "pruefung" || durchsicht.startsWith("go:") || e.length > 0;
