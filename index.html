@@ -625,7 +625,7 @@ async function showApp(session){
   $("#whoami").textContent = session.user.email;
   await loadFoods();
   buildFilters();
-  urteileSenden();   // Weg 2: was noch nur im Browser liegt, geht jetzt nach
+  urteileSenden().then(urteileAbgleichen);   // Weg 2: erst nachsenden, dann erledigte Einträge wieder neutral stellen
 }
 $("#loginBtn").onclick = async ()=>{
   $("#loginErr").textContent="";
@@ -881,6 +881,34 @@ function urteilZeichen(gesendet){
   if(gesendet) return '<span title="Beim Korrektur-Chat angekommen">✓ angekommen</span>';
   return URTEIL_DB_FEHLER ? `<span title="${esc(URTEIL_DB_FEHLER)}">⏳ noch nicht angekommen (${URTEIL_DB_FEHLER === "nicht angemeldet" ? "bitte anmelden" : "Verbindung klappt gerade nicht"}) — geht automatisch nach</span>` : "⏳ wird geschickt …";
 }
+// ── Abgleich mit der Datenbank (Ricarda 10.12.2026): Hat der Korrektur-Chat alle Punkte zu einem Eintrag als erledigt vermerkt
+// (die Korrektur ist eingespielt), steht der Eintrag in der Liste wieder neutral da. Im Eintrag steht dann „überarbeitet am …“.
+let URTEIL_DB = {};   // food_id → [{art, erledigt_am, erstellt_am}] (nur Ricardas eigene Zeilen; RLS)
+async function urteileAbgleichen(){
+  try{
+    const {data:{session}} = await sb.auth.getSession(); if(!session) return;
+    const rows = []; let von = 0;
+    for(;;){
+      const r = await sb.from("ricarda_rueckmeldungen").select("food_id,art,erledigt_am,erstellt_am").order("id").range(von, von+999);
+      if(r.error) return; rows.push(...r.data); if(r.data.length < 1000) break; von += 1000;
+    }
+    URTEIL_DB = {}; rows.forEach(z => (URTEIL_DB[z.food_id] = URTEIL_DB[z.food_id] || []).push(z));
+    let geaendert = false;
+    Object.entries(URTEILE).forEach(([id, x]) => {
+      urteilMigrieren(x);
+      if(x.u !== "zurueck" || urteilOffen(x) || (x.grund||"").trim() || (x.bilder||[]).length) return;
+      const pz = (URTEIL_DB[id] || []).filter(z => z.art === "zurueck" || z.art === "wunsch");
+      if(pz.length && pz.every(z => z.erledigt_am)){ delete URTEILE[id]; geaendert = true; }
+    });
+    if(geaendert){ urteileSpeichern(); render(); }
+  } catch(e){}
+}
+function urteilUeberarbeitet(f){
+  const pz = (URTEIL_DB[f.id] || []).filter(z => z.art === "zurueck" || z.art === "wunsch");
+  if(!pz.length || !pz.every(z => z.erledigt_am) || (URTEILE[f.id] && URTEILE[f.id].u)) return "";
+  const am = pz.map(z => z.erledigt_am).sort().pop().slice(0,10).split("-").reverse().join(".");
+  return `<div class="ut-hint" style="margin:4px 0 6px">🔄 <b>Überarbeitet am ${esc(am)}</b> — deine ${pz.length === 1 ? "Rückmeldung ist" : pz.length + " Rückmeldungen sind"} umgesetzt. Schau gern nochmal drüber.</div>`;
+}
 function urteilBarDbStand(){
   const e = Object.values(URTEILE).filter(x=>x.u), offen = e.filter(urteilOffen).length;
   if(!e.length) return "";
@@ -932,6 +960,7 @@ function urteilBox(f){
   if(f.reviewed_by_ricarda){   // mit Haken: nur Änderungswünsche, beliebig viele
     return `<details class="urteil" id="urteilBox" data-fid="${esc(f.id)}" ${hatPunkte?"open":""}><summary class="ut-kopf" style="cursor:pointer">✎ Änderungswunsch${hatPunkte?` — ${x.punkte.length} notiert`:""}</summary>
     <div class="ut-hint">Der Eintrag hat schon deinen Haken. Was soll trotzdem noch anders werden? Jeder Punkt geht einzeln an den Korrektur-Chat und von dort zu Costa, Sarah oder Ernst.</div>
+    ${urteilUeberarbeitet(f)}
     ${urteilPunkteHtml(x)}
     ${urteilEntwurfHtml(x, hatPunkte ? "Noch ein Punkt?" : "Was soll geändert werden?")}
     <div class="ut-knoepfe" style="margin-top:8px"><button type="button" class="btn" data-ut="zurueck">${hatPunkte?"➕ Weiteren Punkt notieren":"✎ Änderungswunsch notieren"}</button></div>
@@ -946,6 +975,7 @@ function urteilBox(f){
     : hatPunkte ? `↩ <b>Nochmal in die Bearbeitung</b> · <a data-ut-weg>alle Punkte zurücknehmen</a>` : "Noch nicht entschieden.";
   return `<div class="urteil" id="urteilBox" data-fid="${esc(f.id)}"><div class="ut-kopf">Deine Entscheidung · ${esc(listeName(f))}</div>
     <div class="ut-hint">${hint}</div>
+    ${urteilUeberarbeitet(f)}
     ${urteilPunkteHtml(x)}
     ${urteilEntwurfHtml(x, hatPunkte ? "Noch ein Punkt? (für „Weiteren Punkt notieren“)" : "Was soll geändert werden? (bei „Nochmal in die Bearbeitung“)")}
     <div class="ut-knoepfe" style="margin-top:8px"><button type="button" class="btn ${x.u==="gut"?"ut-sel-gut":""}" data-ut="gut">✓ Ist gut – Haken</button>
