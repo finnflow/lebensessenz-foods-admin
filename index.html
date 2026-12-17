@@ -1823,7 +1823,7 @@ function renderTrennkostBold(text){
   if(!text||!text.trim()) return "";
   return text.split('\n').map(raw=>{
     if(!raw.trim()) return '<div style="height:6px"></div>';
-    let h=esc(raw).replace(/(Passt nicht streng zur Trennkost|Passt zur Trennkost|nicht konform|bedingt konform|konform)/i,'<b>$1</b>');
+    let h=esc(raw).replace(/(Passt nicht streng zur Trennkost|Passt nur bedingt zur Trennkost|Passt zur Trennkost|nicht konform|bedingt konform|konform)/i,'<b>$1</b>');
     const eigeneAuszeichnung=/\*[^*\s]|<u>|__[^_]+__/.test(raw);
     if(raw.trim().charAt(0)==='•'){
       h=h.replace(/(→\s*)(.+)$/,'$1<b>$2</b>');
